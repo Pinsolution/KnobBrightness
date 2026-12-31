@@ -1,0 +1,5 @@
+KnobBrightness.exe
+config.ini
+debug.log
+*.pdb
+*.user
