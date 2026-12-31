@@ -591,17 +591,9 @@ namespace KnobBrightness
         }
     }
 
-    enum TriggerMode
-    {
-        ClickToggle = 0, // Click knob (Mute) toggles Brightness/Volume; Alt+Click = real Mute
-        AltHold = 1      // Hold Alt + turn knob = Brightness; normal = Volume & Mute
-    }
-
     class AppConfig
     {
-        public TriggerMode Mode = TriggerMode.AltHold;
         public int Step = 5;
-        public bool StartInBrightnessMode = false;
 
         private static string ConfigPath
         {
@@ -619,21 +611,10 @@ namespace KnobBrightness
                     {
                         var parts = line.Split('=');
                         if (parts.Length != 2) continue;
-                        string k = parts[0].Trim();
-                        string v = parts[1].Trim();
-                        if (k == "TriggerMode")
-                        {
-                            int m;
-                            if (int.TryParse(v, out m) && (m == 0 || m == 1)) cfg.Mode = (TriggerMode)m;
-                        }
-                        else if (k == "Step")
+                        if (parts[0].Trim() == "Step")
                         {
                             int s;
-                            if (int.TryParse(v, out s) && s >= 1 && s <= 25) cfg.Step = s;
-                        }
-                        else if (k == "StartInBrightnessMode")
-                        {
-                            cfg.StartInBrightnessMode = (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+                            if (int.TryParse(parts[1].Trim(), out s) && s >= 1 && s <= 25) cfg.Step = s;
                         }
                     }
                 }
@@ -646,12 +627,7 @@ namespace KnobBrightness
         {
             try
             {
-                File.WriteAllLines(ConfigPath, new[]
-                {
-                    "TriggerMode=" + (int)Mode,
-                    "Step=" + Step,
-                    "StartInBrightnessMode=" + (StartInBrightnessMode ? "1" : "0")
-                });
+                File.WriteAllLines(ConfigPath, new[] { "Step=" + Step });
             }
             catch { }
         }
@@ -669,76 +645,56 @@ namespace KnobBrightness
         private readonly Native.LowLevelKeyboardProc _hookProc;
         private IntPtr _hookId = IntPtr.Zero;
 
-        private bool _brightnessMode;
         private bool _leftAltDown;
         private bool _usedAltForBrightness;
-        private bool _swallowMuteUp;
         private bool _swallowVolUpUp;
         private bool _swallowVolDownUp;
-        private readonly string _logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "debug.log");
 
         private Icon _sunIcon;
-        private Icon _volIcon;
 
-        private ToolStripMenuItem _miToggleMode;
-        private ToolStripMenuItem _miClickToggle;
-        private ToolStripMenuItem _miAltHold;
+        private ToolStripMenuItem _miStatus;
         private ToolStripMenuItem _miAutoStart;
         private readonly List<ToolStripMenuItem> _stepItems = new List<ToolStripMenuItem>();
 
         public TrayApp()
         {
             _cfg = AppConfig.Load();
-            _brightnessMode = _cfg.StartInBrightnessMode;
             _ddc = new DdcController();
             _osd = new OsdForm();
 
             _sunIcon = CreateSunIcon();
-            _volIcon = CreateVolumeIcon();
 
             _tray = new NotifyIcon();
+            _tray.Icon = _sunIcon;
             _tray.Visible = true;
             _tray.MouseClick += (s, e) =>
             {
                 if (e.Button == MouseButtons.Left)
                 {
-                    ToggleBrightnessMode();
+                    _ddc.SyncAsync();
+                    _osd.ShowBrightness(_ddc.CurrentBrightness);
                 }
             };
             _tray.ContextMenuStrip = BuildMenu();
             UpdateTrayVisuals();
+
+            // Ensure OSD window handle is created before hook invokes BeginInvoke
+            var _ = _osd.Handle;
 
             _hookProc = HookCallback;
             using (Process curProcess = Process.GetCurrentProcess())
             using (ProcessModule curModule = curProcess.MainModule)
             {
                 _hookId = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(curModule.ModuleName), 0);
-                int err = Marshal.GetLastWin32Error();
-                Log("Started. hookId=" + _hookId + " err=" + err + " mode=" + _cfg.Mode + " initialBrightness=" + _ddc.CurrentBrightness);
             }
-
-            // Show subtle startup OSD
-            string hint = _cfg.Mode == TriggerMode.ClickToggle
-                ? "单击旋钮切换 音量/亮度"
-                : "按住 左Alt + 拧旋钮调亮度";
-            _osd.ShowMessage("旋钮亮度助手已启动", hint, _ddc.CurrentBrightness, Color.FromArgb(245, 176, 65));
-        }
-
-        private void Log(string msg)
-        {
-            try
-            {
-                File.AppendAllText(_logPath, DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + Environment.NewLine);
-            }
-            catch { }
         }
 
         private ContextMenuStrip BuildMenu()
         {
             var menu = new ContextMenuStrip();
 
-            _miToggleMode = new ToolStripMenuItem("切换旋钮模式 (当前: 音量)", null, (s, e) => ToggleBrightnessMode());
-            menu.Items.Add(_miToggleMode);
+            _miStatus = new ToolStripMenuItem("按住 左Alt + 拧旋钮调节亮度") { Enabled = false };
+            menu.Items.Add(_miStatus);
             menu.Items.Add(new ToolStripSeparator());
 
             var presets = new ToolStripMenuItem("快捷亮度预设");
@@ -748,17 +704,11 @@ namespace KnobBrightness
                 presets.DropDownItems.Add(new ToolStripMenuItem(p.Item1, null, (s, e) =>
                 {
                     int b = _ddc.SetBrightness(val);
-                    _osd.ShowMessage("显示器亮度", b + "%", b, Color.FromArgb(245, 176, 65));
+                    _osd.ShowBrightness(b);
+                    UpdateTrayVisuals();
                 }));
             }
             menu.Items.Add(presets);
-
-            var triggerMenu = new ToolStripMenuItem("旋钮触发方式");
-            _miAltHold = new ToolStripMenuItem("按住 左Alt + 拧旋钮调亮度（其他功能照旧）", null, (s, e) => SetTriggerMode(TriggerMode.AltHold));
-            _miClickToggle = new ToolStripMenuItem("单击旋钮切换 音量/亮度（Alt+按=静音）", null, (s, e) => SetTriggerMode(TriggerMode.ClickToggle));
-            triggerMenu.DropDownItems.Add(_miAltHold);
-            triggerMenu.DropDownItems.Add(_miClickToggle);
-            menu.Items.Add(triggerMenu);
 
             var stepMenu = new ToolStripMenuItem("每格步长");
             foreach (int st in new[] { 2, 5, 10 })
@@ -781,16 +731,6 @@ namespace KnobBrightness
             return menu;
         }
 
-        private void SetTriggerMode(TriggerMode m)
-        {
-            _cfg.Mode = m;
-            if (m == TriggerMode.AltHold) _brightnessMode = false;
-            _cfg.Save();
-            UpdateTrayVisuals();
-            string msg = m == TriggerMode.ClickToggle ? "单击旋钮切换 音量/亮度" : "按住 Alt + 拧旋钮调亮度";
-            _osd.ShowMessage("已更改触发方式", msg, -1, Color.FromArgb(100, 181, 246));
-        }
-
         private void SetStep(int step)
         {
             _cfg.Step = step;
@@ -798,40 +738,11 @@ namespace KnobBrightness
             UpdateTrayVisuals();
         }
 
-        private void ToggleBrightnessMode()
-        {
-            if (_cfg.Mode == TriggerMode.AltHold)
-            {
-                SetTriggerMode(TriggerMode.ClickToggle);
-            }
-            _brightnessMode = !_brightnessMode;
-            _cfg.StartInBrightnessMode = _brightnessMode;
-            _cfg.Save();
-            UpdateTrayVisuals();
-
-            if (_brightnessMode)
-            {
-                _ddc.SyncAsync();
-                int b = _ddc.CurrentBrightness;
-                _osd.ShowMessage("☀ 亮度模式", b + "%", b, Color.FromArgb(245, 176, 65));
-            }
-            else
-            {
-                _osd.ShowMessage("🔊 音量模式", "旋钮控制系统音量", -1, Color.FromArgb(90, 190, 255));
-            }
-        }
-
         private void UpdateTrayVisuals()
         {
-            bool isBri = _cfg.Mode == TriggerMode.ClickToggle && _brightnessMode;
-            _tray.Icon = isBri ? _sunIcon : _volIcon;
-            _tray.Text = isBri
-                ? "旋钮亮度助手 - 当前: 亮度模式 (" + _ddc.CurrentBrightness + "%)"
-                : (_cfg.Mode == TriggerMode.AltHold ? "旋钮亮度助手 - Alt+旋钮调亮度" : "旋钮亮度助手 - 当前: 音量模式");
-
-            _miToggleMode.Text = isBri ? "切换到：音量模式" : "切换到：亮度模式";
-            _miClickToggle.Checked = (_cfg.Mode == TriggerMode.ClickToggle);
-            _miAltHold.Checked = (_cfg.Mode == TriggerMode.AltHold);
+            int b = _ddc.CurrentBrightness;
+            _tray.Text = "旋钮亮度助手 (左Alt+旋钮) - 当前亮度: " + b + "%";
+            _miStatus.Text = "当前亮度: " + b + "%  (左Alt + 拧旋钮)";
             foreach (var item in _stepItems)
             {
                 item.Checked = ((int)item.Tag == _cfg.Step);
@@ -898,47 +809,22 @@ namespace KnobBrightness
                         }
                     }
 
-                    bool leftAlt = _leftAltDown || Native.IsLeftAltDown();
-
-                    if (vk >= 0xA6 && vk <= 0xB7 && isDown)
+                    if (vk == Native.VK_VOLUME_UP || vk == Native.VK_VOLUME_DOWN)
                     {
-                        Log("MEDIA_KEY vk=0x" + vk.ToString("X2") + " flags=0x" + kb.flags.ToString("X2") + " leftAlt=" + leftAlt + " mode=" + _cfg.Mode);
-                    }
+                        bool leftAlt = _leftAltDown || Native.IsLeftAltDown();
 
-                    if (vk == Native.VK_VOLUME_MUTE && _cfg.Mode == TriggerMode.ClickToggle)
-                    {
-                        if (isDown)
-                        {
-                            if (!Native.IsAltDown())
-                            {
-                                _swallowMuteUp = true;
-                                _osd.BeginInvoke(new Action(ToggleBrightnessMode));
-                                return (IntPtr)1;
-                            }
-                        }
-                        else if (isUp && _swallowMuteUp)
-                        {
-                            _swallowMuteUp = false;
-                            return (IntPtr)1;
-                        }
-                    }
-                    else if (vk == Native.VK_VOLUME_UP || vk == Native.VK_VOLUME_DOWN)
-                    {
-                        bool shouldIntercept = (_cfg.Mode == TriggerMode.ClickToggle && _brightnessMode)
-                                            || (_cfg.Mode == TriggerMode.AltHold && leftAlt);
-
-                        if (isDown && shouldIntercept)
+                        if (isDown && leftAlt)
                         {
                             if (vk == Native.VK_VOLUME_UP) _swallowVolUpUp = true;
                             else _swallowVolDownUp = true;
-                            if (leftAlt) _usedAltForBrightness = true;
+                            _usedAltForBrightness = true;
 
                             int delta = (vk == Native.VK_VOLUME_UP) ? _cfg.Step : -_cfg.Step;
                             int nextVal = _ddc.StepBrightness(delta);
                             _osd.BeginInvoke(new Action(() =>
                             {
-                                _osd.ShowMessage("☀ 显示器亮度", nextVal + "%", nextVal, Color.FromArgb(245, 176, 65));
-                                _tray.Text = "旋钮亮度助手 - 当前亮度: " + nextVal + "%";
+                                _osd.ShowBrightness(nextVal);
+                                UpdateTrayVisuals();
                             }));
                             return (IntPtr)1;
                         }
@@ -1025,7 +911,6 @@ namespace KnobBrightness
             _osd.Dispose();
             _ddc.Dispose();
             if (_sunIcon != null) _sunIcon.Dispose();
-            if (_volIcon != null) _volIcon.Dispose();
             ExitThread();
         }
     }

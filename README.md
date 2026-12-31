@@ -16,9 +16,8 @@
 
 ## 功能特性
 
-- **无感接管，保留原功能**：
-  - 默认模式：**按住 `左 Alt` + 拧旋钮** 调节显示器硬件亮度；平时直接拧旋钮调音量、按旋钮静音全部照旧。
-  - 右键托盘菜单可切换为 **「单击旋钮切换 音量/亮度模式（`Alt + 单击` 仍可静音）」**。
+- **无感接管，零误触**：
+  - 唯一规则：**按住 `左 Alt` + 拧旋钮** 调节显示器硬件亮度；不按 `左 Alt` 时，旋钮调音量和按下静音全部照旧，不会误切模式。
 - **1:1 Windows 11 原生风格 OSD**：
   - 开启 Per-Monitor DPI V2 感知，高分屏下文字与图标完全锐利无模糊。
   - 使用 DWM 原生圆角与阴影，自动跟随系统浅色/深色主题与 Windows 强调色（`AccentPalette`），尺寸和位置对齐系统原生音量弹窗。
@@ -53,7 +52,7 @@
 2. **开发要求（使用 Windows 自带 `csc.exe` 编译为单文件 C# WinForms `.exe`，零第三方依赖）**：
    - **默认交互**：按住 `左 Alt` + 拧旋钮调节外接显示器亮度，平时直接拧旋钮调音量、按旋钮静音全部照旧；并在松开 `左 Alt` 时屏蔽误触窗口菜单栏（MenuMaskKey）。
    - **关键防坑**：低级键盘钩子（`WH_KEYBOARD_LL`）**不要**过滤 `LLKHF_INJECTED`（Windows HID 消费者控制键有时会带此标记）；DDC/CI 硬件写入必须在独立后台线程中合并执行，绝不能在键盘钩子回调里同步调用 `SetMonitorBrightness`。
-   - **托盘菜单**：支持切换交互模式（`左 Alt + 拧旋钮` / `单击旋钮切换 音量与亮度模式`）、快捷亮度预设、步长（2%/5%/10%）以及一键切换「开机自动启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）。
+   - **托盘菜单**：提供快捷亮度预设、步长（2%/5%/10%）以及一键切换「开机自动启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），不要做容易误触的模式切换开关。
    - **1:1 复刻 Windows 11 原生音量条 OSD**：
      - 启用 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` 保证高分屏锐利。
      - 使用 `DwmSetWindowAttribute` 开启原生圆角与边框，显示期间保持 `Opacity = 1.0`（避免半透明发灰），仅淡出时渐变。
